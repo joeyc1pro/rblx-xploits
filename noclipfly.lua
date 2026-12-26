@@ -380,24 +380,39 @@ local function nextColor()
     return ESP_COLORS[colorIndex]
 end
 
+-- Holds the outlines and name tags. It is made by this LocalScript,
+-- so only your own screen has it.
+local espFolder = Instance.new("Folder")
+espFolder.Name = "LocalESP"
+espFolder.Parent = workspace
+
 local function createEspForPlayer(target)
     if target == player then return end
     if espBoxes[target] then return end
 
     local espColor = nextColor()
 
-    local billboard = Instance.new("BillboardGui")
-    billboard.Name = "ESP_" .. target.Name
-    billboard.AlwaysOnTop = true
-    billboard.Size = UDim2.new(0, 90, 0, 120)
-    billboard.StudsOffsetWorldSpace = Vector3.new(0, 3, 0)
-    billboard.ResetOnSpawn = false
-    billboard.Enabled = false
+    -- Outline that follows the shape of the character
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "Outline_" .. target.Name
+    highlight.FillTransparency = 1 -- 1 = no fill, outline only
+    highlight.OutlineColor = espColor
+    highlight.OutlineTransparency = 0
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop -- visible through walls
+    highlight.Enabled = false
+    highlight.Parent = espFolder
 
-    -- Name
+    -- Name and distance above the head
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "Tag_" .. target.Name
+    billboard.AlwaysOnTop = true
+    billboard.Size = UDim2.new(0, 160, 0, 36)
+    billboard.StudsOffsetWorldSpace = Vector3.new(0, 3.5, 0)
+    billboard.Enabled = false
+    billboard.Parent = espFolder
+
     local nameLabel = Instance.new("TextLabel")
     nameLabel.Size = UDim2.new(1, 0, 0, 20)
-    nameLabel.Position = UDim2.new(0, 0, 0, 0)
     nameLabel.BackgroundTransparency = 1
     nameLabel.Text = target.Name
     nameLabel.TextColor3 = espColor
@@ -407,7 +422,6 @@ local function createEspForPlayer(target)
     nameLabel.Font = Enum.Font.GothamBold
     nameLabel.Parent = billboard
 
-    -- Distance
     local distLabel = Instance.new("TextLabel")
     distLabel.Size = UDim2.new(1, 0, 0, 16)
     distLabel.Position = UDim2.new(0, 0, 0, 20)
@@ -420,49 +434,23 @@ local function createEspForPlayer(target)
     distLabel.Font = Enum.Font.Gotham
     distLabel.Parent = billboard
 
-    -- Box (4 border lines)
-    local box = Instance.new("Frame")
-    box.Size = UDim2.new(1, 0, 1, -40)
-    box.Position = UDim2.new(0, 0, 0, 40)
-    box.BackgroundTransparency = 1
-    box.BorderSizePixel = 0
-    box.Parent = billboard
-
-    local function makeLine(size, pos)
-        local f = Instance.new("Frame")
-        f.Size = size
-        f.Position = pos
-        f.BackgroundColor3 = espColor
-        f.BorderSizePixel = 0
-        f.Parent = box
-    end
-    makeLine(UDim2.new(1, 0, 0, 2), UDim2.new(0, 0, 0, 0))        -- top
-    makeLine(UDim2.new(1, 0, 0, 2), UDim2.new(0, 0, 1, -2))       -- bottom
-    makeLine(UDim2.new(0, 2, 1, 0), UDim2.new(0, 0, 0, 0))        -- left
-    makeLine(UDim2.new(0, 2, 1, 0), UDim2.new(1, -2, 0, 0))       -- right
-
-    espBoxes[target] = { billboard = billboard, distLabel = distLabel }
-
-    local function attachTo(char)
-        local hrp = char:FindFirstChild("HumanoidRootPart")
-        if hrp then
-            billboard.Adornee = hrp
-            billboard.Parent = hrp
-            billboard.Enabled = true
-        end
-    end
-
-    if target.Character then attachTo(target.Character) end
-    target.CharacterAdded:Connect(attachTo)
+    espBoxes[target] = { highlight = highlight, billboard = billboard, distLabel = distLabel }
 end
 
 local function removeEspForPlayer(target)
     local data = espBoxes[target]
     if data then
+        data.highlight:Destroy()
         data.billboard:Destroy()
         espBoxes[target] = nil
     end
 end
+
+-- Connected once, so turning ESP off and on doesn't stack up copies
+Players.PlayerAdded:Connect(function(p)
+    if espEnabled then createEspForPlayer(p) end
+end)
+Players.PlayerRemoving:Connect(removeEspForPlayer)
 
 local function enableEsp()
     espEnabled = true
@@ -474,27 +462,20 @@ local function enableEsp()
         local myRoot = character:FindFirstChild("HumanoidRootPart")
         for target, data in pairs(espBoxes) do
             local targetChar = target.Character
-            if targetChar and myRoot then
-                local hrp = targetChar:FindFirstChild("HumanoidRootPart")
-                local hum = targetChar:FindFirstChild("Humanoid")
-                if hrp and hum and hum.Health > 0 then
-                    local dist = math.floor((myRoot.Position - hrp.Position).Magnitude)
-                    data.distLabel.Text = dist .. " studs"
-                    data.billboard.Enabled = true
-                else
-                    data.billboard.Enabled = false
-                end
-            else
-                data.billboard.Enabled = false
-            end
-        end
-    end)
+            local hrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+            local hum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
+            local alive = myRoot ~= nil and hrp ~= nil and hum ~= nil and hum.Health > 0
 
-    Players.PlayerAdded:Connect(function(p)
-        if espEnabled then createEspForPlayer(p) end
-    end)
-    Players.PlayerRemoving:Connect(function(p)
-        removeEspForPlayer(p)
+            if alive then
+                -- Re-point at the current character (handles respawns)
+                data.highlight.Adornee = targetChar
+                data.billboard.Adornee = hrp
+                data.distLabel.Text = math.floor((myRoot.Position - hrp.Position).Magnitude) .. " studs"
+            end
+
+            data.highlight.Enabled = alive
+            data.billboard.Enabled = alive
+        end
     end)
 end
 
