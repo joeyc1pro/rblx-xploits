@@ -40,23 +40,50 @@ local C = {
 }
 
 -- ============================================================
--- REMOVE SHADOWS & BRIGHTEN WORLD
+-- FULL BRIGHT (no shadows)
 -- ============================================================
 local lighting = game:GetService("Lighting")
-lighting.GlobalShadows = false
-lighting.Brightness = 3
-lighting.Ambient = Color3.fromRGB(180, 180, 180)
-lighting.OutdoorAmbient = Color3.fromRGB(200, 200, 200)
-for _, effect in ipairs(lighting:GetChildren()) do
-    if effect:IsA("ShadowMap") or effect:IsA("DepthOfField") or effect:IsA("BloomEffect") then
-        pcall(function() effect.Enabled = false end)
+
+-- Remember how the game looked, so switching this off puts it back
+local normalLighting = {
+    GlobalShadows = lighting.GlobalShadows,
+    Brightness = lighting.Brightness,
+    Ambient = lighting.Ambient,
+    OutdoorAmbient = lighting.OutdoorAmbient,
+}
+local hiddenEffects = {}
+local fullBrightEnabled = false
+
+local function setFullBright(state)
+    fullBrightEnabled = state
+    if state then
+        lighting.GlobalShadows = false
+        lighting.Brightness = 3
+        lighting.Ambient = Color3.fromRGB(180, 180, 180)
+        lighting.OutdoorAmbient = Color3.fromRGB(200, 200, 200)
+        for _, effect in ipairs(lighting:GetChildren()) do
+            if (effect:IsA("DepthOfFieldEffect") or effect:IsA("BloomEffect")) and effect.Enabled then
+                effect.Enabled = false
+                table.insert(hiddenEffects, effect)
+            end
+        end
+    else
+        for property, value in pairs(normalLighting) do
+            lighting[property] = value
+        end
+        for _, effect in ipairs(hiddenEffects) do
+            effect.Enabled = true
+        end
+        table.clear(hiddenEffects)
     end
 end
+
+setFullBright(true)
 
 -- ============================================================
 -- UI SETUP
 -- ============================================================
-local PANEL_W, PANEL_H, HEADER_H = 270, 356, 54
+local PANEL_W, PANEL_H, HEADER_H = 270, 430, 54
 
 -- Small helper so each UI object takes a few lines instead of many
 local function make(className, props, parent)
@@ -173,11 +200,16 @@ local accentLine = make("Frame", {
 }, header)
 neon(accentLine)
 
-local content = make("Frame", {
+local content = make("ScrollingFrame", {
     Name = "Content",
-    Size = UDim2.new(1, 0, 1, -HEADER_H),
+    Size = UDim2.new(1, 0, 1, -HEADER_H - 6),
     Position = UDim2.fromOffset(0, HEADER_H),
     BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    CanvasSize = UDim2.fromOffset(0, 760),
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = C.purple,
 }, mainFrame)
 
 -- ============================================================
@@ -206,90 +238,116 @@ UserInputService.InputChanged:Connect(function(input)
 end)
 
 -- ============================================================
--- SPEED SLIDER
+-- SLIDERS
 -- ============================================================
-local MIN_SPEED, MAX_SPEED = 10, 200
+local walkSpeed = 40
+local speedEnabled = false
+local activeSlider = nil -- the slider being dragged right now
 
-local speedCard = make("Frame", {
-    Size = UDim2.new(1, -24, 0, 62),
-    Position = UDim2.fromOffset(12, 12),
-    BackgroundColor3 = C.card,
-    BorderSizePixel = 0,
-}, content)
-round(speedCard)
+local ESP_MIN_RANGE, ESP_MAX_RANGE = 50, 2000
+local espRange = ESP_MAX_RANGE -- the far right means "no limit"
+local healthFilterEnabled = false
+local MIN_HEALTH = 5
 
-label(speedCard, "Fly Speed", 13, Enum.Font.GothamMedium, C.text,
-    UDim2.fromOffset(12, 9), UDim2.new(0.5, 0, 0, 18))
+local function createSlider(yPos, titleText, minValue, maxValue, startValue, onChange, format)
+    format = format or tostring
+    local sliderCard = make("Frame", {
+        Size = UDim2.new(1, -24, 0, 62),
+        Position = UDim2.fromOffset(12, yPos),
+        BackgroundColor3 = C.card,
+        BorderSizePixel = 0,
+    }, content)
+    round(sliderCard)
 
-local speedValue = label(speedCard, tostring(flySpeed), 16, Enum.Font.GothamBlack, C.cyan,
-    UDim2.new(0.5, 0, 0, 9), UDim2.new(0.5, -12, 0, 18))
-speedValue.TextXAlignment = Enum.TextXAlignment.Right
+    label(sliderCard, titleText, 13, Enum.Font.GothamMedium, C.text,
+        UDim2.fromOffset(12, 9), UDim2.new(0.5, 0, 0, 18))
 
-local sliderTrack = make("Frame", {
-    Size = UDim2.new(1, -28, 0, 6),
-    Position = UDim2.fromOffset(14, 41),
-    BackgroundColor3 = C.off,
-    BorderSizePixel = 0,
-}, speedCard)
-round(sliderTrack, UDim.new(1, 0))
+    local valueLabel = label(sliderCard, format(startValue), 16, Enum.Font.GothamBlack, C.cyan,
+        UDim2.new(0.5, 0, 0, 9), UDim2.new(0.5, -12, 0, 18))
+    valueLabel.TextXAlignment = Enum.TextXAlignment.Right
 
-local startRatio = (flySpeed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)
+    local track = make("Frame", {
+        Size = UDim2.new(1, -28, 0, 6),
+        Position = UDim2.fromOffset(14, 41),
+        BackgroundColor3 = C.off,
+        BorderSizePixel = 0,
+    }, sliderCard)
+    round(track, UDim.new(1, 0))
 
-local sliderFill = make("Frame", {
-    Size = UDim2.fromScale(startRatio, 1),
-    BackgroundColor3 = C.white,
-    BorderSizePixel = 0,
-}, sliderTrack)
-round(sliderFill, UDim.new(1, 0))
-neon(sliderFill)
+    local startRatio = (startValue - minValue) / (maxValue - minValue)
 
-local sliderKnob = make("Frame", {
-    Size = UDim2.fromOffset(14, 14),
-    AnchorPoint = Vector2.new(0.5, 0.5),
-    Position = UDim2.fromScale(startRatio, 0.5),
-    BackgroundColor3 = C.white,
-    BorderSizePixel = 0,
-    ZIndex = 3,
-}, sliderTrack)
-round(sliderKnob, UDim.new(1, 0))
-outline(sliderKnob, C.cyan, 0.3, 3)
+    local fill = make("Frame", {
+        Size = UDim2.fromScale(startRatio, 1),
+        BackgroundColor3 = C.white,
+        BorderSizePixel = 0,
+    }, track)
+    round(fill, UDim.new(1, 0))
+    neon(fill)
 
--- Invisible, taller click area so the slider is easy to grab
-local sliderHit = make("TextButton", {
-    Size = UDim2.new(1, 0, 0, 24),
-    Position = UDim2.new(0, 0, 0.5, -12),
-    BackgroundTransparency = 1,
-    Text = "",
-    ZIndex = 4,
-}, sliderTrack)
+    local knob = make("Frame", {
+        Size = UDim2.fromOffset(14, 14),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(startRatio, 0.5),
+        BackgroundColor3 = C.white,
+        BorderSizePixel = 0,
+        ZIndex = 3,
+    }, track)
+    round(knob, UDim.new(1, 0))
+    outline(knob, C.cyan, 0.3, 3)
 
-local sliding = false
+    -- Invisible, taller click area so the slider is easy to grab
+    local hit = make("TextButton", {
+        Size = UDim2.new(1, 0, 0, 24),
+        Position = UDim2.new(0, 0, 0.5, -12),
+        BackgroundTransparency = 1,
+        Text = "",
+        ZIndex = 4,
+    }, track)
 
-local function setSpeedFromX(x)
-    local ratio = math.clamp((x - sliderTrack.AbsolutePosition.X) / sliderTrack.AbsoluteSize.X, 0, 1)
-    flySpeed = math.floor(MIN_SPEED + ratio * (MAX_SPEED - MIN_SPEED))
-    sliderFill.Size = UDim2.fromScale(ratio, 1)
-    sliderKnob.Position = UDim2.fromScale(ratio, 0.5)
-    speedValue.Text = tostring(flySpeed)
+    local function setFromX(x)
+        local ratio = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+        local value = math.floor(minValue + ratio * (maxValue - minValue))
+        fill.Size = UDim2.fromScale(ratio, 1)
+        knob.Position = UDim2.fromScale(ratio, 0.5)
+        valueLabel.Text = format(value)
+        onChange(value)
+    end
+
+    hit.InputBegan:Connect(function(input)
+        if isPress(input) then
+            activeSlider = setFromX
+            content.ScrollingEnabled = false -- stop phones scrolling while sliding
+            setFromX(input.Position.X)
+        end
+    end)
 end
 
-sliderHit.InputBegan:Connect(function(input)
-    if isPress(input) then
-        sliding = true
-        setSpeedFromX(input.Position.X)
-    end
+createSlider(12, "Fly Speed", 10, 200, flySpeed, function(value)
+    flySpeed = value
+end)
+
+createSlider(408, "Walk Speed (Speed Boost)", 16, 100, walkSpeed, function(value)
+    walkSpeed = value
+    if speedEnabled then humanoid.WalkSpeed = walkSpeed end
+end)
+
+createSlider(274, "ESP Range (studs)", ESP_MIN_RANGE, ESP_MAX_RANGE, espRange, function(value)
+    espRange = value
+end, function(value)
+    return value >= ESP_MAX_RANGE and "All" or tostring(value)
 end)
 
 UserInputService.InputChanged:Connect(function(input)
-    if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement
+    if activeSlider and (input.UserInputType == Enum.UserInputType.MouseMovement
         or input.UserInputType == Enum.UserInputType.Touch) then
-        setSpeedFromX(input.Position.X)
+        activeSlider(input.Position.X)
     end
 end)
 
 UserInputService.InputEnded:Connect(function(input)
     if isPress(input) then
-        sliding = false
+        activeSlider = nil
+        content.ScrollingEnabled = true
         dragInput = nil
     end
 end)
@@ -352,7 +410,7 @@ local function createToggle(yPos, keyName, titleText, description, onColor)
         if state == isOn then return end
         isOn = state
         activeCount += state and 1 or -1
-        statusLabel.Text = activeCount == 0 and "All features off" or (activeCount .. " of 3 active")
+        statusLabel.Text = activeCount == 0 and "All features off" or (activeCount .. " of 8 active")
 
         tween(glow, { Transparency = state and 0.1 or 1 })
         tween(keycap, { BackgroundColor3 = state and onColor or C.off })
@@ -367,8 +425,15 @@ local flyBtn,    setFlyToggle    = createToggle(82,  "FL", "Fly",        "Space 
 local noClipBtn, setNoClipToggle = createToggle(146, "NC", "NoClip",     "Walk through walls",   C.purple)
 local espBtn,    setEspToggle    = createToggle(210, "H", "Player ESP", "Outline players",      C.pink)
 
+local healthBtn, setHealthToggle = createToggle(344, "HP", "Health Filter",  "Hide 5 HP or less",   C.pink)
+local speedBtn,  setSpeedToggle  = createToggle(478, "SP", "Speed Boost",    "Run faster",          C.cyan)
+local jumpBtn,   setJumpToggle   = createToggle(542, "IJ", "Infinite Jump",  "Jump again in mid-air", C.purple)
+local tpBtn,     setTpToggle     = createToggle(606, "TP", "Click Teleport", "Hold Ctrl and click", C.pink)
+local brightBtn, setBrightToggle = createToggle(670, "FB", "Full Bright",    "No shadows",          C.cyan)
+setBrightToggle(true)
+
 local hintLabel = label(content, "Press ` to hide or show this menu", 11, Enum.Font.Gotham, C.subtext,
-    UDim2.fromOffset(12, 276), UDim2.new(1, -24, 0, 16))
+    UDim2.fromOffset(12, 734), UDim2.new(1, -24, 0, 16))
 hintLabel.TextXAlignment = Enum.TextXAlignment.Center
 
 UserInputService.InputBegan:Connect(function(input)
@@ -533,17 +598,26 @@ local function enableEsp()
             local targetChar = target.Character
             local hrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
             local hum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
-            local alive = myRoot ~= nil and hrp ~= nil and hum ~= nil and hum.Health > 0
+            local show = myRoot ~= nil and hrp ~= nil and hum ~= nil and hum.Health > 0
 
-            if alive then
-                -- Re-point at the current character (handles respawns)
-                data.highlight.Adornee = targetChar
-                data.billboard.Adornee = hrp
-                data.distLabel.Text = math.floor((myRoot.Position - hrp.Position).Magnitude) .. " studs"
+            if show and healthFilterEnabled and hum.Health <= MIN_HEALTH then
+                show = false
             end
 
-            data.highlight.Enabled = alive
-            data.billboard.Enabled = alive
+            if show then
+                local distance = (myRoot.Position - hrp.Position).Magnitude
+                if espRange < ESP_MAX_RANGE and distance > espRange then
+                    show = false
+                else
+                    -- Re-point at the current character (handles respawns)
+                    data.highlight.Adornee = targetChar
+                    data.billboard.Adornee = hrp
+                    data.distLabel.Text = math.floor(distance) .. " studs"
+                end
+            end
+
+            data.highlight.Enabled = show
+            data.billboard.Enabled = show
         end
     end)
 end
@@ -555,6 +629,70 @@ local function disableEsp()
         removeEspForPlayer(target)
     end
 end
+
+-- ============================================================
+-- SPEED BOOST, INFINITE JUMP, CLICK TELEPORT, FULL BRIGHT
+-- ============================================================
+local infiniteJumpEnabled = false
+local clickTpEnabled = false
+local normalWalkSpeed = humanoid.WalkSpeed
+
+speedBtn.MouseButton1Click:Connect(function()
+    speedEnabled = not speedEnabled
+    if speedEnabled then
+        normalWalkSpeed = humanoid.WalkSpeed
+        humanoid.WalkSpeed = walkSpeed
+    else
+        humanoid.WalkSpeed = normalWalkSpeed
+    end
+    setSpeedToggle(speedEnabled)
+end)
+
+jumpBtn.MouseButton1Click:Connect(function()
+    infiniteJumpEnabled = not infiniteJumpEnabled
+    setJumpToggle(infiniteJumpEnabled)
+end)
+
+UserInputService.JumpRequest:Connect(function()
+    -- Skipped while flying, because Space already means "go up" there
+    if infiniteJumpEnabled and not flyEnabled and humanoid.Health > 0 then
+        humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+    end
+end)
+
+tpBtn.MouseButton1Click:Connect(function()
+    clickTpEnabled = not clickTpEnabled
+    setTpToggle(clickTpEnabled)
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed or not clickTpEnabled then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+    if not UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then return end
+
+    local ray = workspace.CurrentCamera:ScreenPointToRay(input.Position.X, input.Position.Y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { character }
+
+    local result = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+    if result then
+        -- Land a little above the spot so you don't get stuck in the floor
+        local offset = result.Position + Vector3.new(0, 4, 0) - rootPart.Position
+        character:PivotTo(character:GetPivot() + offset)
+        rootPart.AssemblyLinearVelocity = Vector3.zero
+    end
+end)
+
+healthBtn.MouseButton1Click:Connect(function()
+    healthFilterEnabled = not healthFilterEnabled
+    setHealthToggle(healthFilterEnabled)
+end)
+
+brightBtn.MouseButton1Click:Connect(function()
+    setFullBright(not fullBrightEnabled)
+    setBrightToggle(fullBrightEnabled)
+end)
 
 -- ============================================================
 -- BUTTON EVENTS
@@ -610,6 +748,10 @@ player.CharacterAdded:Connect(function(newChar)
     -- Stop the old loops first so they don't run doubled after respawning
     if flyConnection then flyConnection:Disconnect(); flyConnection = nil end
     if noClipConnection then noClipConnection:Disconnect(); noClipConnection = nil end
+    if speedEnabled then
+        normalWalkSpeed = humanoid.WalkSpeed
+        humanoid.WalkSpeed = walkSpeed
+    end
     if flyEnabled then enableFly() end
     if noClipEnabled then enableNoClip() end
 end)
